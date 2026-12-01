@@ -944,6 +944,18 @@ struct SessionTopRow: ViewModifier {
                             .onGeometryChange(for: CGRect.self, of: { $0.frame(in: .global) }) { report?("selector", $0) }
                     }
                 }
+                // The Mac version: a window's title has no menu, so the screens get a button of their own.
+                if MacDesk.on, model.multiScreen {
+                    ToolbarItem(placement: .topBarTrailing) {
+                        Menu {
+                            ScreenMenuItems(model: model)
+                        } label: {
+                            Label(screenName ?? "Screens", systemImage: "rectangle.on.rectangle")
+                                .labelStyle(.titleAndIcon)
+                        }
+                        .accessibilityIdentifier("deskScreensMenu")
+                    }
+                }
                 TopBarStandIn(width: standIn)
             }
     }
