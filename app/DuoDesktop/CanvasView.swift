@@ -5,6 +5,7 @@ import GlassActCore
 import GlassActSession
 import GlassActTransport
 import UIKit
+import os
 
 /// §5 present path: each display-link tick starts at most one blit on the engine's queue (`SurfacePresenter`),
 /// and the main thread only flips the content layer when it lands. The picture is aspect-fitted in the 16:9
@@ -337,6 +338,7 @@ final class CanvasView: UIView, UIGestureRecognizerDelegate {
 
     override func didMoveToWindow() {
         super.didMoveToWindow()
+        if MacDesk.on, window != nil { DispatchQueue.main.async { [weak self] in self?.becomeFirstResponder() } }
         if window != nil { startPresenting() } else { stopPresenting() }
     }
 
@@ -492,6 +494,15 @@ final class CanvasView: UIView, UIGestureRecognizerDelegate {
     /// Two fingers: a scroll or a pinch, decided once per gesture; a pinch takes one step (`PinchLadder`).
     private var twoFinger = PinchTracker()
     private var lastScrollTranslation = CGPoint.zero
+
+    // The Mac version's input state (`MacDesk`; the code is at the file's end).
+    /// The button each mouse press holds, by touch.
+    private var deskButtons: [ObjectIdentifier: Int] = [:]
+    /// Physical keys down now (HID usage → the Mac key code sent with its down).
+    private var deskKeys: [Int: UInt16] = [:]
+    /// The key that repeats while held, and its timer.
+    private var deskRepeat: (usage: Int, code: UInt16, flags: UInt32)?
+    private var deskRepeatTimer: Timer?
     /// A pinch on the picture: one step between the views (the session screen picks which, `PinchLadder`).
     var onPinchStep: ((PinchStep) -> Void)?
     /// The held finger's first point (view), to tell a still hold (right click) from a hold then move (drag).
@@ -523,7 +534,34 @@ final class CanvasView: UIView, UIGestureRecognizerDelegate {
     /// Taps this far apart on screen (24 pt) still count as one double click, in canvas pixels.
     private var clickSlop: CGFloat { 24 * canvasPerPoint }
 
+    // The Mac version: the picture holds the keyboard, so the Mac's keys go to the computer (`deskKeys`).
+    override var canBecomeFirstResponder: Bool { MacDesk.on }
+
+    override func canPerformAction(_ action: Selector, withSender sender: Any?) -> Bool {
+        if MacDesk.on, directTouch, Self.deskEditKeys[action] != nil { return true }
+        return super.canPerformAction(action, withSender: sender)
+    }
+
+    override func cut(_ sender: Any?) { deskEdit(#selector(UIResponderStandardEditActions.cut(_:))) }
+    override func copy(_ sender: Any?) { deskEdit(#selector(UIResponderStandardEditActions.copy(_:))) }
+    override func paste(_ sender: Any?) { deskEdit(#selector(UIResponderStandardEditActions.paste(_:))) }
+    override func selectAll(_ sender: Any?) { deskEdit(#selector(UIResponderStandardEditActions.selectAll(_:))) }
+
+    override func pressesBegan(_ presses: Set<UIPress>, with event: UIPressesEvent?) {
+        if !deskKeys(presses, down: true) { super.pressesBegan(presses, with: event) }
+    }
+
+    override func pressesEnded(_ presses: Set<UIPress>, with event: UIPressesEvent?) {
+        if !deskKeys(presses, down: false) { super.pressesEnded(presses, with: event) }
+    }
+
+    override func pressesCancelled(_ presses: Set<UIPress>, with event: UIPressesEvent?) {
+        if !deskKeys(presses, down: false) { super.pressesCancelled(presses, with: event) }
+    }
+
     private func installGestures() {
+        // The Mac version: the Mac's mouse and keyboard, none of the touch gestures (`MacDesk`, at the file's end).
+        if MacDesk.on { return installDeskInput() }
         hold.addTarget(self, action: #selector(held(_:)))
         hold.minimumPressDuration = Self.holdDuration
         hold.allowableMovement = Self.holdSlop
@@ -564,17 +602,25 @@ final class CanvasView: UIView, UIGestureRecognizerDelegate {
 
     /// A new finger on the picture stops a glide, as on a Mac.
     override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent?) {
+        if MacDesk.on { deskPressed(touches, with: event) }
         stopGlide()
         for t in touches { fingersDown.insert(ObjectIdentifier(t)) }
         super.touchesBegan(touches, with: event)
     }
 
+    override func touchesMoved(_ touches: Set<UITouch>, with event: UIEvent?) {
+        if MacDesk.on { deskDragged(touches) }
+        super.touchesMoved(touches, with: event)
+    }
+
     override func touchesEnded(_ touches: Set<UITouch>, with event: UIEvent?) {
+        if MacDesk.on { deskReleased(touches) }
         fingersLifted(touches)
         super.touchesEnded(touches, with: event)
     }
 
     override func touchesCancelled(_ touches: Set<UITouch>, with event: UIEvent?) {
+        if MacDesk.on { deskReleased(touches) }
         fingersLifted(touches)
         super.touchesCancelled(touches, with: event)
     }
@@ -787,5 +833,214 @@ final class CanvasView: UIView, UIGestureRecognizerDelegate {
             touchEngine?.releaseAll()
         }
         super.willMove(toWindow: newWindow)
+    }
+}
+
+// MARK: - The Mac version: the Mac's own mouse and keyboard (`MacDesk`)
+
+extension CanvasView: UIPointerInteractionDelegate {
+    /// Clicks only, never positions or keys: for finding a click that did not reach the computer.
+    fileprivate static let deskLog = Logger(subsystem: "DuoDesktop", category: "desk")
+
+    /// A mouse's own double-click slop (6 pt on screen), in canvas pixels.
+    private var deskClickSlop: CGFloat { 6 * canvasPerPoint }
+
+    fileprivate func installDeskInput() {
+        // The wheel, or two fingers on a Magic Mouse or trackpad (scroll events only, no touches).
+        let scroll = UIPanGestureRecognizer(target: self, action: #selector(deskScrolled(_:)))
+        scroll.allowedScrollTypesMask = .all
+        scroll.allowedTouchTypes = []
+        // Neither recognizer may hold back or take away a click: the buttons come straight from the touches.
+        scroll.cancelsTouchesInView = false
+        scroll.delaysTouchesBegan = false
+        scroll.delaysTouchesEnded = false
+        addGestureRecognizer(scroll)
+        let hover = UIHoverGestureRecognizer(target: self, action: #selector(deskHovered(_:)))
+        hover.cancelsTouchesInView = false
+        hover.delaysTouchesBegan = false
+        hover.delaysTouchesEnded = false
+        addGestureRecognizer(hover)
+        // A key or button held when this window stops being the one typed into never gets its release here (Command
+        // in Command-Tab is the usual one), and would stay down on the computer: every click after it a
+        // Command-click. So everything is let go when the window or the app loses the keyboard, and again on return.
+        let centre = NotificationCenter.default
+        for name in [UIApplication.willResignActiveNotification, UIApplication.didBecomeActiveNotification,
+                     UIScene.willDeactivateNotification, UIWindow.didResignKeyNotification,
+                     Notification.Name("NSWindowDidResignKeyNotification"),
+                     Notification.Name("NSWindowDidBecomeKeyNotification")] {
+            centre.addObserver(self, selector: #selector(deskLetGo), name: name, object: nil)
+        }
+        // The picture draws the computer's pointer: the Mac's own is hidden over it.
+        addInteraction(UIPointerInteraction(delegate: self))
+    }
+
+    func pointerInteraction(_ interaction: UIPointerInteraction, styleFor region: UIPointerRegion) -> UIPointerStyle? {
+        MacDesk.on ? .hidden() : nil
+    }
+
+    /// Lets go of every key and button held on the computer, and of each modifier whether or not one is recorded
+    /// (a stray key up is harmless there).
+    @objc fileprivate func deskLetGo() {
+        guard MacDesk.on, let engine = touchEngine else { return }
+        stopDeskRepeat()
+        if !deskKeys.isEmpty || !deskButtons.isEmpty {
+            Self.deskLog.notice("focus changed: let go of \(self.deskKeys.count) keys, \(self.deskButtons.count) buttons")
+        }
+        for (_, code) in deskKeys { engine.key(code: code, flags: 0, down: false) }
+        deskKeys.removeAll()
+        deskButtons.removeAll()
+        for b in Array(engine.mouseDown.keys) { engine.mouseReleased(at: nil, button: b) }
+        // Command, Shift, Option, Control and fn, then the right-hand Command, Shift, Option and Control.
+        for code: UInt16 in [55, 56, 58, 59, 63, 54, 60, 61, 62] { engine.key(code: code, flags: 0, down: false) }
+    }
+
+    @objc private func deskHovered(_ g: UIHoverGestureRecognizer) {
+        guard directTouch, g.state == .began || g.state == .changed, deskButtons.isEmpty,
+              let p = canvasPoint(g.location(in: self)) else { return }
+        touchEngine?.mouseMoved(to: p)
+    }
+
+    @objc private func deskScrolled(_ g: UIPanGestureRecognizer) {
+        guard directTouch else { return }
+        let t = g.translation(in: self)
+        switch g.state {
+        case .began:
+            lastScrollTranslation = t
+            touchEngine?.resetScroll()
+        case .changed:
+            if let p = canvasPoint(g.location(in: self), clamp: true) {
+                touchEngine?.wheel(dx: t.x - lastScrollTranslation.x, dy: t.y - lastScrollTranslation.y, at: p)
+            }
+            lastScrollTranslation = t
+        default:
+            break
+        }
+    }
+
+    private static func deskButton(for event: UIEvent?) -> Int {
+        guard let mask = event?.buttonMask else { return 0 }
+        if mask.contains(.secondary) { return 1 }
+        if mask.contains(.button(3)) { return 2 }
+        return 0
+    }
+
+    fileprivate func deskPressed(_ touches: Set<UITouch>, with event: UIEvent?) {
+        guard directTouch else { Self.deskLog.notice("press dropped: picture not taking input"); return }
+        if !isFirstResponder { becomeFirstResponder() }
+        for touch in touches {
+            let b = Self.deskButton(for: event)
+            guard let p = canvasPoint(touch.location(in: self)) else {
+                Self.deskLog.notice("press dropped: off the picture (button \(b))")
+                continue
+            }
+            guard let engine = touchEngine else { Self.deskLog.notice("press dropped: no engine"); continue }
+            // A button this view no longer tracks but the engine still holds (its release never came) is let go
+            // first, so this press is a press.
+            if engine.mouseDown[b] != nil, !deskButtons.values.contains(b) {
+                Self.deskLog.notice("button \(b) was still held: released before the new press")
+                engine.mouseReleased(at: p, button: b)
+            }
+            deskButtons[ObjectIdentifier(touch)] = b
+            engine.mousePressed(at: p, button: b, time: touch.timestamp, slop: deskClickSlop)
+            Self.deskLog.notice("press button \(b) count \(engine.mouseDown[b] ?? -1) key window \(self.window?.isKeyWindow ?? false) keys held \(self.deskKeys.count)")
+        }
+    }
+
+    fileprivate func deskDragged(_ touches: Set<UITouch>) {
+        for touch in touches where deskButtons[ObjectIdentifier(touch)] != nil {
+            if let p = canvasPoint(touch.location(in: self), clamp: true) { touchEngine?.mouseMoved(to: p) }
+        }
+    }
+
+    fileprivate func deskReleased(_ touches: Set<UITouch>) {
+        for touch in touches {
+            guard let b = deskButtons.removeValue(forKey: ObjectIdentifier(touch)) else {
+                Self.deskLog.notice("release with no press recorded (phase \(touch.phase.rawValue))")
+                continue
+            }
+            Self.deskLog.notice("release button \(b) phase \(touch.phase.rawValue)")
+            touchEngine?.mouseReleased(at: canvasPoint(touch.location(in: self), clamp: true), button: b)
+        }
+    }
+
+    // MARK: Keys
+
+    /// Physical key presses go to the computer as the same physical keys (Glass Act's `HIDKeyMap`). True if any did.
+    fileprivate func deskKeys(_ presses: Set<UIPress>, down: Bool) -> Bool {
+        guard MacDesk.on, directTouch, let engine = touchEngine else { return false }
+        var handled = false
+        for press in presses {
+            guard let key = press.key else { continue }
+            let usage = key.keyCode.rawValue
+            let held = KeyModifiers.forwarded(UInt(key.modifierFlags.rawValue))
+            if down {
+                guard let mapped = HIDKeyMap.key(usage: usage) else { continue }
+                // Command-V: this Mac's copied text goes first, so the paste on the computer is that text.
+                if key.keyCode == .keyboardV, key.modifierFlags.contains(.command),
+                   let text = DuoPasteboard.deskText() {
+                    SessionModel.app.sendClipboard(text)
+                }
+                deskKeys[usage] = mapped.code
+                engine.key(code: mapped.code, flags: held | mapped.flags, down: true)
+                // A held key repeats, as on the Mac; a modifier does not, and the newest key takes over.
+                if HIDKeyMap.isModifier(usage: usage) { stopDeskRepeat() }
+                else { startDeskRepeat(usage: usage, code: mapped.code, flags: held | mapped.flags) }
+            } else {
+                // Up for whatever went down, even if the modifiers changed since.
+                guard let code = deskKeys.removeValue(forKey: usage) else { continue }
+                if deskRepeat?.usage == usage { stopDeskRepeat() }
+                engine.key(code: code, flags: held | (HIDKeyMap.key(usage: usage)?.flags ?? 0), down: false)
+            }
+            handled = true
+        }
+        return handled
+    }
+
+    /// The Edit menu's Cut, Copy, Paste and Select All (and their shortcuts, when the menu takes them before the
+    /// keys arrive here) act on the computer in the picture: each is Command and the letter, typed there.
+    fileprivate static let deskEditKeys: [Selector: UInt16] = [
+        #selector(UIResponderStandardEditActions.cut(_:)): 7,        // X
+        #selector(UIResponderStandardEditActions.copy(_:)): 8,       // C
+        #selector(UIResponderStandardEditActions.paste(_:)): 9,      // V
+        #selector(UIResponderStandardEditActions.selectAll(_:)): 0,  // A
+    ]
+
+    fileprivate func deskEdit(_ action: Selector) {
+        guard MacDesk.on, directTouch, let engine = touchEngine, let code = Self.deskEditKeys[action] else { return }
+        if code == 9, let text = DuoPasteboard.deskText() { SessionModel.app.sendClipboard(text) }
+        let command: UInt32 = 0x0010_0000
+        engine.key(code: code, flags: command, down: true)
+        engine.key(code: code, flags: command, down: false)
+    }
+
+    private func startDeskRepeat(usage: Int, code: UInt16, flags: UInt32) {
+        stopDeskRepeat()
+        deskRepeat = (usage, code, flags)
+        deskRepeatTimer = Timer.scheduledTimer(withTimeInterval: MacKeyboardEngine.repeatDelay, repeats: false) { [weak self] _ in
+            MainActor.assumeIsolated {
+                guard let self, self.deskRepeat?.usage == usage else { return }
+                self.deskRepeatTimer = Timer.scheduledTimer(withTimeInterval: MacKeyboardEngine.repeatInterval,
+                                                            repeats: true) { [weak self] _ in
+                    MainActor.assumeIsolated {
+                        guard let self, let r = self.deskRepeat, self.directTouch else { return }
+                        self.touchEngine?.key(code: r.code, flags: r.flags, down: true)
+                    }
+                }
+            }
+        }
+    }
+
+    private func stopDeskRepeat() {
+        deskRepeatTimer?.invalidate()
+        deskRepeatTimer = nil
+        deskRepeat = nil
+    }
+
+    /// Lifts every physical key still down (the window is losing the keyboard, or the session is ending).
+    func releaseDeskKeys() {
+        stopDeskRepeat()
+        for (_, code) in deskKeys { touchEngine?.key(code: code, flags: 0, down: false) }
+        deskKeys.removeAll()
+        deskButtons.removeAll()
     }
 }

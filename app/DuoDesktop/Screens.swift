@@ -343,6 +343,7 @@ struct SignInSheet: View {
 // MARK: - The session (open screen: upright with keyboard and trackpad, horizontal with touch)
 
 struct SessionScreen: View {
+    @Environment(\.displayScale) private var displayScale
     @Bindable var model: SessionModel
     let grid: TileGrid
     @State private var parts: SessionParts
@@ -399,7 +400,8 @@ struct SessionScreen: View {
         self.grid = grid
         self.normalPhone = normalPhone
         // A normal iPhone has one view, Follow Pointer.
-        _view = State(initialValue: normalPhone ? .centred : model.openView)
+        // The Mac version shows the whole screen in its window; the mouse is on the picture itself (`MacDesk`).
+        _view = State(initialValue: normalPhone ? .centred : MacDesk.on ? .regular : model.openView)
         // Through the model's gate: open only while the picture is live (nothing queued while rejoining).
         let parts = SessionParts(sink: model.input)
         _parts = State(initialValue: parts)
@@ -463,12 +465,14 @@ struct SessionScreen: View {
                 let upright = SessionLayout.Upright(size: proxy.size,
                                                     keyboardInset: SimulatorSwitches.keyboardInset ?? keyboardInset,
                                                     side: trackpadSide, shape: shape)
+                let desk = MacDesk.on
                 // One canvas in one place in the tree, so turning the phone keeps the same picture view.
                 VStack(spacing: 0) {
                     // Size and counter from the same place (the model), read together (build 4: the freeze after a size change).
                     CanvasHost(controller: model.pictureController, grid: model.shownGrid ?? grid,
                                generation: model.gridGeneration,
-                               parts: parts, directTouch: true, followPointer: !wide && (view == .centred || normalPhone),
+                               parts: parts, directTouch: true,
+                               followPointer: !desk && !wide && (view == .centred || normalPhone),
                                typingVisibleHeight: wide && model.keyboardRules.up ? horizontal.panelTop : nil,
                                typingAimY: wide && model.keyboardRules.up ? model.typingAimY : nil,
                                onPinch: { step in pinchStep(step, wide: wide) })
@@ -492,9 +496,23 @@ struct SessionScreen: View {
                                     .allowsHitTesting(false)
                             }
                         }
-                        .frame(width: wide ? nil : normalPhone ? phone.picture.width : upright.picture.width,
-                               height: wide ? nil : normalPhone ? phone.picture.height : upright.picture.height)
-                        .frame(maxWidth: wide ? .infinity : nil, maxHeight: wide ? .infinity : nil)
+                        // The Mac version: the picture takes the whole window under the top bar.
+                        .frame(width: wide || desk ? nil : normalPhone ? phone.picture.width : upright.picture.width,
+                               height: wide || desk ? nil : normalPhone ? phone.picture.height : upright.picture.height)
+                        .frame(maxWidth: wide || desk ? .infinity : nil, maxHeight: wide || desk ? .infinity : nil)
+                        // The Mac version: the Mac is asked for a screen the size of this area, once the window has
+                        // stopped changing size (`GeometryGuard.requestDesk`).
+                        .background {
+                            if desk {
+                                GeometryReader { area in
+                                    Color.clear.task(id: area.size) {
+                                        try? await Task.sleep(for: .milliseconds(400))
+                                        guard !Task.isCancelled else { return }
+                                        model.deskAreaSettled(area.size, displayScale: displayScale)
+                                    }
+                                }
+                            }
+                        }
                         // The black stops at the picture: it must not run up behind the top row.
                         .background(Color.black, ignoresSafeAreaEdges: [])
                         // Terminal: the terminal in the picture's place, over the kept picture (Terminal.swift). It
@@ -539,7 +557,8 @@ struct SessionScreen: View {
                         // picture when horizontal, up for the whole session when upright.
                         .background {
                             // In the Terminal view the terminal itself takes the system keyboard.
-                            if wide || !view.isTerminal {
+                            // The Mac version types on the Mac's own keyboard, through the picture (`MacDesk`).
+                            if !desk && (wide || !view.isTerminal) {
                             // Horizontal types on our own keyboard, so the system keyboard never comes up there.
                             // Sideways the responder holds only the clear click view while our keyboard is up,
                             // so our keys' system clicks play (`KeyFeedback`); a system hide changes nothing.
@@ -552,7 +571,9 @@ struct SessionScreen: View {
                                 .frame(width: 1, height: 1)
                             }
                         }
-                    if !wide && normalPhone {
+                    if desk {
+                        // The Mac version: no band, trackpad or keyboard; the Mac's own mouse and keyboard.
+                    } else if !wide && normalPhone {
                         // The normal iPhone's band (NormalPhone.swift), on the same keyboard-coloured panel. The
                         // Terminal view: the one row of terminal keys on the keyboard, the terminal taking the rest
                         // (as on the Duo). The JetKVM view: the same band, driving the JetKVM (`inputParts`).
@@ -652,7 +673,7 @@ struct SessionScreen: View {
                                         }),
                                         leave: { model.disconnect() }, preview: SimulatorSwitches.topRowPreview,
                                         rowWidth: proxy.size.width,
-                                        fixedChoices: normalPhone ? phoneChoices : nil,
+                                        fixedChoices: normalPhone ? phoneChoices : desk ? [] : nil,
                                         viewMenu: normalPhone))
                 // Turning the phone lets go of every held key and button, and puts the keyboard away.
                 .onChange(of: wide) { _, _ in
@@ -833,7 +854,8 @@ struct SessionGeometry<Content: View>: View {
 
     var body: some View {
         GeometryReader { proxy in
-            let wide = SessionLayout.isHorizontal(proxy.size)
+            // The Mac version has one layout, whatever the window's shape (`MacDesk`).
+            let wide = !MacDesk.on && SessionLayout.isHorizontal(proxy.size)
             content(proxy, wide)
                 .onChange(of: wide, initial: true) { _, now in
                     if wideScene != now { wideScene = now }
@@ -915,9 +937,12 @@ struct SessionTopRow: ViewModifier {
                 ScreenMenuItems(model: model)
             })
             .toolbar {
-                TopBarViewsItem {
-                    ViewSwitch(view: $view, choices: choices, normalPhone: viewMenu)
-                        .onGeometryChange(for: CGRect.self, of: { $0.frame(in: .global) }) { report?("selector", $0) }
+                // No views control when there is nothing to choose (the Mac version: the whole screen only).
+                if !choices.isEmpty {
+                    TopBarViewsItem {
+                        ViewSwitch(view: $view, choices: choices, normalPhone: viewMenu)
+                            .onGeometryChange(for: CGRect.self, of: { $0.frame(in: .global) }) { report?("selector", $0) }
+                    }
                 }
                 TopBarStandIn(width: standIn)
             }
@@ -1318,6 +1343,7 @@ final class SessionParts {
     func releaseAll() {
         keyboard.engine.releaseAll()
         trackpad.releaseAll()
+        canvas?.releaseDeskKeys()
         touch.releaseAll()
     }
 }

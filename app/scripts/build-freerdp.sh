@@ -24,7 +24,11 @@ root=$(cd "$root" && pwd)
 src="$root/src"
 out="$root/FreeRDP.xcframework"
 stamp="$root/built-pins"
-pins="$FREERDP_COMMIT $OPENSSL_COMMIT $IOS_MIN"
+# "catalyst": the Mac version's slice (Mac Catalyst, arm64) is part of the xcframework since the Mac build.
+pins="$FREERDP_COMMIT $OPENSSL_COMMIT $IOS_MIN catalyst"
+macsdk=$(xcrun --sdk macosx --show-sdk-path)
+# What makes a compile a Mac Catalyst one: the macabi target on the macOS SDK, with the iOS frameworks in it.
+catalyst_flags="-target arm64-apple-ios$IOS_MIN-macabi -isysroot $macsdk -isystem $macsdk/System/iOSSupport/usr/include -iframework $macsdk/System/iOSSupport/System/Library/Frameworks"
 if [ "${1:-}" != --force ] && [ -d "$out" ] && [ "$(cat "$stamp" 2>/dev/null)" = "$pins" ]; then
     echo "FreeRDP.xcframework is current ($FREERDP_TAG, $OPENSSL_TAG)"; exit 0
 fi
@@ -44,6 +48,13 @@ build_openssl() { # sdk openssl-target min-version-flag
     pre="$root/$1/openssl"
     [ -f "$pre/lib/libssl.a" ] && return 0
     b="$root/$1/openssl-build"; rm -rf "$b"; mkdir -p "$b"
+    if [ "$1" = maccatalyst ]; then
+        # The flags ride in CC: Configure would read "-target <name>" as a second OpenSSL target.
+        ( cd "$b" && CC="clang $catalyst_flags" "$src/openssl/Configure" darwin64-arm64-cc no-shared no-tests no-apps \
+            no-docs no-dso no-engine no-async no-module --prefix="$pre" --libdir=lib > configure.log \
+          && make -j"$jobs" > make.log 2>&1 && make install_sw > install.log 2>&1 )
+        return
+    fi
     ( cd "$b" && "$src/openssl/Configure" "$2" no-shared no-tests no-apps no-docs no-dso no-engine \
         no-async no-module "$3=$IOS_MIN" --prefix="$pre" --libdir=lib > configure.log \
       && make -j"$jobs" > make.log 2>&1 && make install_sw > install.log 2>&1 )
@@ -52,9 +63,17 @@ build_openssl() { # sdk openssl-target min-version-flag
 build_freerdp() { # sdk
     sdk=$1; pre="$root/$sdk/freerdp"; b="$root/$sdk/freerdp-build"
     rm -rf "$b" "$pre"; mkdir -p "$b"
+    system=iOS; sysroot=$sdk; deploy=$IOS_MIN; cflags=""
+    # Mac Catalyst: the macOS SDK, the target in the flags (a deployment target here would add a macOS minimum).
+    # CMake's iOS platform refuses the macOS SDK, so the system is Darwin, with FreeRDP's own IOS switch set by hand:
+    # the library is then the iPhone's, source for source. CMake's iOS platform never looks in this Mac's Homebrew;
+    # Darwin does (a first try linked its jansson), so JSON and Cairo, which the iPhone's library has neither of, are
+    # switched off by name.
+    if [ "$sdk" = maccatalyst ]; then system="Darwin -DIOS=ON -DCMAKE_SYSTEM_PROCESSOR=arm64 -DWITH_JSON_DISABLED=ON -DCMAKE_DISABLE_FIND_PACKAGE_Cairo=ON"; sysroot=macosx; deploy=""; cflags=$catalyst_flags; fi
+    # shellcheck disable=SC2086
     cmake -S "$src/freerdp" -B "$b" -G "Unix Makefiles" \
-        -DCMAKE_SYSTEM_NAME=iOS -DCMAKE_OSX_SYSROOT="$sdk" -DCMAKE_OSX_ARCHITECTURES=arm64 \
-        -DCMAKE_OSX_DEPLOYMENT_TARGET=$IOS_MIN -DIOS_TARGET_SDK=$IOS_MIN \
+        -DCMAKE_SYSTEM_NAME=$system -DCMAKE_OSX_SYSROOT="$sysroot" -DCMAKE_OSX_ARCHITECTURES=arm64 \
+        -DCMAKE_OSX_DEPLOYMENT_TARGET=$deploy -DIOS_TARGET_SDK=$IOS_MIN -DCMAKE_C_FLAGS="$cflags" \
         -DCMAKE_BUILD_TYPE=Release -DCMAKE_INTERPROCEDURAL_OPTIMIZATION=OFF -DCMAKE_INSTALL_PREFIX="$pre" -DCMAKE_PREFIX_PATH="$root/$sdk/openssl" \
         -DCMAKE_FIND_ROOT_PATH="$root/$sdk/openssl" \
         -DOPENSSL_ROOT_DIR="$root/$sdk/openssl" -DOPENSSL_USE_STATIC_LIBS=ON \
@@ -93,11 +112,14 @@ build_openssl iphoneos ios64-xcrun -mios-version-min
 build_openssl iphonesimulator iossimulator-arm64-xcrun -mios-simulator-version-min
 build_freerdp iphoneos
 build_freerdp iphonesimulator
+build_openssl maccatalyst darwin64-arm64-cc -
+build_freerdp maccatalyst
 
 rm -rf "$out"
 xcodebuild -create-xcframework \
     -library "$root/iphoneos/all/libfreerdp-all.a" -headers "$root/iphoneos/all/include" \
     -library "$root/iphonesimulator/all/libfreerdp-all.a" -headers "$root/iphonesimulator/all/include" \
+    -library "$root/maccatalyst/all/libfreerdp-all.a" -headers "$root/maccatalyst/all/include" \
     -output "$out" > /dev/null
 # Licence texts for the notice check (scripts/verify-about-bundle.sh compares them with the bundled notice).
 cp "$src/freerdp/LICENSE" "$root/FreeRDP-LICENSE.txt"

@@ -22,5 +22,6 @@ Every change inside the patched files is marked `Duo Screens build` (the project
 | `glassact-auto-unlock.patch` | Library + Host: the phone can send the Mac's password to unlock a locked screen. The Host types it only if the screen is still locked, and never logs it. |
 | `duo-terminal-key-install-on-main.patch` | Library + Host: the phone can ask the Host to add the phone's SSH key to the Mac account's `~/.ssh/authorized_keys`, for the Terminal view. Only for a phone the Mac's user approved, that may control the Mac (not "view only", not an agent). Also the review fixes: each message is handled only by the connection that sent it. |
 | `host-macos15-setup-window.patch` | Host only: fixes a crash of the first-start setup window on macOS 15. |
+| `host-viewer-sized-screen.patch` | Host only: the option **Viewers Can Set Screen Size** (off by default). When on, the Mac version of the app gets a virtual display the size of its window, which this Mac's own screens mirror while it is connected. A real screen's resolution is still never switched. |
 
 All the new messages are additive: an older Host ignores them, and an older app never sends them.

@@ -17,10 +17,13 @@ import UIKit
 /// - Nothing is kept by the app, and nothing is logged.
 final class DuoPasteboard: ViewerPasteboard {
     static let autoSendKey = "sendPhoneCopiesAutomatically"
+    /// Off on an iPhone until the owner turns it on. On in the Mac version: a Mac shares its clipboard with the
+    /// computer it controls, as Screen Sharing does (the switch in About still turns it off).
+    static let autoSendDefault = MacDesk.on
 
     /// The owner's switch in About: send the phone's copies to the Mac on their own.
     static var autoSend: Bool {
-        get { UserDefaults.standard.bool(forKey: autoSendKey) }
+        get { UserDefaults.standard.object(forKey: autoSendKey) as? Bool ?? autoSendDefault }
         set { UserDefaults.standard.set(newValue, forKey: autoSendKey) }
     }
 
@@ -42,6 +45,14 @@ final class DuoPasteboard: ViewerPasteboard {
                   ClipboardSync.mayShare(types: pasteboard.types) else { return nil }
             return pasteboard.string
         }
+    }
+
+    /// The Mac version: this Mac's copied text, for a Paste typed or chosen in a session, so the computer has it
+    /// before the paste lands. Nil for nothing to share (no text, or a password manager's item).
+    @MainActor static func deskText() -> String? {
+        let pasteboard = UIPasteboard.general
+        guard MacDesk.on, pasteboard.hasStrings, ClipboardSync.mayShare(types: pasteboard.types) else { return nil }
+        return pasteboard.string
     }
 
     func setText(_ text: String) {

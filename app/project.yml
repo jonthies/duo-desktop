@@ -92,14 +92,22 @@ targets:
         INFOPLIST_KEY_CFBundleDisplayName: $(DUO_APP_NAME)
         INFOPLIST_KEY_ITSAppUsesNonExemptEncryption: NO
         INFOPLIST_KEY_UILaunchScreen_Generation: YES
+        # The Mac version: a mouse press arrives as a pointer's, with its button (right click, drags).
+        INFOPLIST_KEY_UIApplicationSupportsIndirectInputEvents: YES
         INFOPLIST_KEY_UISupportedInterfaceOrientations: "UIInterfaceOrientationPortrait UIInterfaceOrientationLandscapeLeft UIInterfaceOrientationLandscapeRight"
         INFOPLIST_KEY_NSLocalNetworkUsageDescription: $(DUO_APP_NAME) connects to your Macs running Glass Act Host for Duo Desktop.
         # The lock uses deviceOwnerAuthentication; required on a Face ID phone, harmless with Touch ID.
         INFOPLIST_KEY_NSFaceIDUsageDescription: $(DUO_APP_NAME) asks for Face ID before you use your Macs.
         TARGETED_DEVICE_FAMILY: "1"
+        # The Mac version: the same app built with Mac Catalyst, as a Mac-idiom app (family 6), Apple silicon only.
+        SUPPORTS_MACCATALYST: YES
+        "TARGETED_DEVICE_FAMILY[sdk=macosx*]": "2,6"
+        "EXCLUDED_ARCHS[sdk=macosx*]": x86_64
         ENABLE_USER_SCRIPT_SANDBOXING: NO
         # The Rust AV1 decoder Glass Act's AV1Core links (vendor/glassact/scripts/build-rust --xcode).
         LIBRARY_SEARCH_PATHS: $(SRCROOT)/../vendor/glassact/.build/rust/$(PLATFORM_NAME)
+        # The Mac version's copy (scripts/prebuild.sh builds it for the Catalyst target).
+        "LIBRARY_SEARCH_PATHS[sdk=macosx*]": $(SRCROOT)/../vendor/glassact/.build/rust/maccatalyst
   DuoDesktopTests:
     type: bundle.unit-test
     platform: iOS

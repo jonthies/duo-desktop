@@ -1,0 +1,85 @@
+--- a/Apps/Host/HostApp.swift	2026-11-25 10:41:03
++++ b/Apps/Host/HostApp.swift	2026-11-25 10:41:03
+@@ -459,6 +459,13 @@
+         visible.toolTip = "Viewers on this network list this Mac by name. "
+             + "They still need this Mac’s password or your approval to connect."
+         menu.addItem(visible)
++        // Duo Desktop build (viewer-sized screen)
++        let sized = item("Viewers Can Set Screen Size", symbol: "arrow.up.left.and.arrow.down.right",
++                         action: #selector(toggleViewerSizedScreen))
++        sized.state = controller.viewerSizedScreen ? .on : .off
++        sized.toolTip = "A Mac viewer gets a screen the size of its window, at any resolution. "
++            + "While it is connected, this Mac’s own screens show that same picture."
++        menu.addItem(sized)
+         menu.addItem(newViewersItem())
+         let login = item("Open at Login", symbol: "power", action: #selector(toggleOpenAtLogin),
+                          subtitle: OpenAtLogin.needsApproval ? "Switched off in Login Items" : nil)
+@@ -710,6 +717,10 @@
+         controller.lockOnDisconnect.toggle()
+     }
+ 
++    @objc private func toggleViewerSizedScreen() { // Duo Desktop build (viewer-sized screen)
++        controller.viewerSizedScreen.toggle()
++    }
++
+     @objc private func toggleVisibleNearby() {
+         HostPresence.visibleNearby.toggle()
+         updateAdvertising()
+--- a/Apps/Host/HostController.swift	2026-11-25 10:41:03
++++ b/Apps/Host/HostController.swift	2026-11-25 10:41:03
+@@ -2319,8 +2319,8 @@
+             return
+         }
+         guard let vd = VirtualDisplay.make(widthPoints: w, heightPoints: h, scale: s) else {
+-            onStatus("virtual display unavailable — using Client Resolution")
+-            applyResize(mode: Int(GeometryMode.clientResolution), widthPoints: widthPoints,
++            onStatus("virtual display unavailable — scale instead") // Duo Desktop build: never Client Resolution
++            applyResize(mode: Int(GeometryMode.scale), widthPoints: widthPoints,
+                         heightPoints: heightPoints, scale: scale)
+             return
+         }
+@@ -2343,10 +2343,10 @@
+             }
+         }
+         guard attempt < 30 else { // ~3 s
+-            onStatus("virtual display never came up — using Client Resolution")
++            onStatus("virtual display never came up — scale instead") // Duo Desktop build: never Client Resolution
+             tearDownVirtualDisplay()
+             DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { [weak self] in
+-                self?.applyResize(mode: Int(GeometryMode.clientResolution), widthPoints: vd.widthPoints,
++                self?.applyResize(mode: Int(GeometryMode.scale), widthPoints: vd.widthPoints,
+                                   heightPoints: vd.heightPoints, scale: vd.scale)
+             }
+             return
+@@ -2877,7 +2877,18 @@
+             self.ensureServer()
+         }
+     }
++
++    // MARK: - Viewer-sized screen (Duo Desktop build)
+ 
++    static let viewerSizedScreenKey = "duo.host.viewerSizedScreen"
++    /// Persisted; default off — the Host leaves this Mac's screens alone unless its owner says a
++    /// viewer may ask for a virtual display at its own size (which the real screens then mirror).
++    /// Read on the engine queue too (UserDefaults is thread-safe).
++    var viewerSizedScreen: Bool {
++        get { UserDefaults.standard.bool(forKey: Self.viewerSizedScreenKey) }
++        set { UserDefaults.standard.set(newValue, forKey: Self.viewerSizedScreenKey) }
++    }
++
+     // MARK: - Lock screen on disconnect
+ 
+     static let lockOnDisconnectKey = "glassact.lockOnDisconnect"
+@@ -3160,7 +3171,11 @@
+             // Duo Screens build (multi-screen): this Host never changes a display's resolution or adds
+             // a virtual display, whatever the viewer asks (the resolution on the Mac
+             // stays as it is). Scale instead; the handshake still finishes (applyResize re-offers).
+-            let allowed = DisplayChoice.allowedGeometryMode(mode)
++            // Duo Desktop build (viewer-sized screen): with the owner's option on (Options ›
++            // Viewers Can Set Screen Size), a virtual display at the viewer's size is allowed again.
++            // Client Resolution (1) stays refused: a real screen's mode is never switched.
++            let allowed = (mode == Int(GeometryMode.virtualDisplay) && self.viewerSizedScreen)
++                ? mode : DisplayChoice.allowedGeometryMode(mode)
+             if allowed != mode {
+                 self.onStatus("geometry mode \(mode) refused by this Host (resolution / virtual display) — scale instead")
+                 mode = allowed

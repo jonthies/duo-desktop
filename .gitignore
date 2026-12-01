@@ -5,3 +5,5 @@ app/build/
 DerivedData/
 .DS_Store
 app/private-names.local.txt
+# Your own team id and bundle id for signed builds (never committed)
+app/signing.local.env

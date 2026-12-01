@@ -16,6 +16,10 @@ final class Recorder: InputSink, GeometrySink {
     func setRequestedGeometry(mode: UInt8, widthPoints: Int, heightPoints: Int, scale: Int) {
         geometry.append((mode, widthPoints, heightPoints, scale))
     }
+    var resizes: [(mode: UInt8, w: Int, h: Int, scale: Int)] = []
+    func requestResize(mode: UInt8, widthPoints: Int, heightPoints: Int, scale: Int) {
+        resizes.append((mode, widthPoints, heightPoints, scale))
+    }
 }
 
 private let cmd = 0x0010_0000, shift = 0x0002_0000
@@ -51,6 +55,26 @@ final class GeometryGuardTests: XCTestCase {
         XCTAssertEqual(r.geometry[0].scale, 1)
     }
 
+    /// The iPhone app (these tests run as one) cannot ask for a window-sized screen: nothing is sent.
+    func testAWindowSizedScreenIsRefusedOffTheMac() {
+        let r = Recorder()
+        let size = GeometryGuard.DeskSize(width: 1600, height: 1000, scale: 2)
+        XCTAssertFalse(GeometryGuard.requestDesk(size, on: r, live: false))
+        XCTAssertFalse(GeometryGuard.requestDesk(size, on: r, live: true))
+        XCTAssertTrue(r.geometry.isEmpty)
+        XCTAssertTrue(r.resizes.isEmpty)
+    }
+
+    func testDeskSizeIsEvenAndWithinLimits() {
+        XCTAssertNil(GeometryGuard.deskSize(points: .zero, displayScale: 2))
+        XCTAssertEqual(GeometryGuard.deskSize(points: CGSize(width: 1471, height: 923), displayScale: 2),
+                       .init(width: 1470, height: 922, scale: 2))
+        XCTAssertEqual(GeometryGuard.deskSize(points: CGSize(width: 100, height: 100), displayScale: 1),
+                       .init(width: 640, height: 400, scale: 1))
+        XCTAssertEqual(GeometryGuard.deskSize(points: CGSize(width: 9000, height: 9000), displayScale: 3),
+                       .init(width: 3840, height: 2400, scale: 2))
+    }
+
     /// The app's source makes geometry requests only through the guard and never resizes or picks windows.
     func testSourceNeverBypassesTheGuard() throws {
         let appDir = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
@@ -61,8 +85,12 @@ final class GeometryGuardTests: XCTestCase {
         for file in files {
             let text = try String(contentsOf: file, encoding: .utf8)
             let name = file.lastPathComponent
-            for banned in ["requestResize(", "virtualDisplay", "clientResolution", "selectWindow(", "windowControl("] {
+            for banned in ["clientResolution", "selectWindow(", "windowControl("] {
                 XCTAssertFalse(text.contains(banned), "\(name) uses \(banned)")
+            }
+            // The Mac version's window-sized screen: asked for in the guard and nowhere else.
+            for guarded in ["requestResize(", "virtualDisplay"] where name != "GeometryGuard.swift" {
+                XCTAssertFalse(text.contains(guarded), "\(name) uses \(guarded) outside the guard")
             }
             if name != "GeometryGuard.swift" {
                 XCTAssertFalse(text.contains(".setRequestedGeometry("), "\(name) requests geometry outside the guard")

@@ -98,13 +98,13 @@ host/prepare-host.sh
 ```
 
 This downloads Glass Act into `vendor/glassact-host`, moves it to the pinned commit
-(`4f52de7ce910c96ab259b0ebeaf48c75a2f1c7f6`, release v26.11.4, in `app/GLASSACT_COMMIT`) and applies the ten patches listed in
+(`4f52de7ce910c96ab259b0ebeaf48c75a2f1c7f6`, release v26.11.4, in `app/GLASSACT_COMMIT`) and applies the eleven patches listed in
 `patches/HOST_PATCHES`, in order.
 
-You should see one `applied …patch` line for each of the ten, then:
+You should see one `applied …patch` line for each of the eleven, then:
 
 ```
-ready: …/vendor/glassact-host (Glass Act 4f52de7ce910c96ab259b0ebeaf48c75a2f1c7f6 + 10 patches)
+ready: …/vendor/glassact-host (Glass Act 4f52de7ce910c96ab259b0ebeaf48c75a2f1c7f6 + 11 patches)
 ```
 
 If it stops:
@@ -267,7 +267,9 @@ Click the Host's menu-bar icon:
   - **Don't Allow**: only phones already approved can connect.
 - **Viewers**: the phones and computers you approved. Rename, set one to **View Only**, or forget one.
 - **Options**: **Lock Screen When Viewer Leaves**, **Visible to Nearby Viewers** (announces the Mac to phones on
-  the same network), **Open at Login**, **Permissions…**.
+  the same network), **Viewers Can Set Screen Size** (off by default; when on, the Mac version of the app gets a
+  screen the size of its window, and this Mac's own screens show that same picture while it is connected. Useful
+  for a Mac with no monitor), **Open at Login**, **Permissions…**.
 - **Quit Glass Act Host**.
 
 ### Check that it is running and listening
@@ -462,6 +464,23 @@ purpose texts already in `app/project-jetkvm.yml` (the WebRTC library mentions t
 them), or App Store Connect refuses the upload.
 
 ---
+
+### The Mac version (in progress)
+
+The same app also builds for the Mac (Mac Catalyst), where the Mac's own mouse and keyboard work the computer in the
+picture. Make the project as in Step 3, then build with the destination
+`platform=macOS,variant=Mac Catalyst,arch=arm64` instead of an iPhone.
+
+**Click logging is still turned on in the Mac version.** It was added to find clicks that did not reach the
+computer, and stays until the Mac version has had more use. For each click it writes one line to the Mac's system
+log: which mouse button, the click count, whether the window was the active one, and how many keys were held. It
+never records where the click was or which keys were pressed, and nothing leaves the Mac. To read it:
+
+```sh
+/usr/bin/log show --last 10m --predicate 'subsystem == "DuoDesktop" AND category == "desk"'
+```
+
+To turn it off, remove the `deskLog` lines in `app/DuoDesktop/CanvasView.swift`.
 
 ## First connection
 

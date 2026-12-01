@@ -496,8 +496,36 @@ final class SessionModel {
         #endif
         controller.start()
         // Handshake geometry, through the guard only: Scale at 1920 x 1080 (rides HELLO_OK, before any pixels).
-        GeometryGuard.requestStandard(on: controller)
+        // The Mac version asks for a screen the size of its window instead (the Host scales if it may not make one).
+        if MacDesk.on, let area = MacDesk.likelyPictureArea(),
+           let size = GeometryGuard.deskSize(points: area, displayScale: MacDesk.displayScale) {
+            GeometryGuard.requestDesk(size, on: controller, live: false)
+            deskAsked = size
+        } else {
+            GeometryGuard.requestStandard(on: controller)
+        }
         startPolling { [weak self] in self?.configurePollFired() }
+    }
+
+    /// The Mac version: the screen last asked of the Host (nil: the standard request).
+    @ObservationIgnored private var deskAsked: GeometryGuard.DeskSize?
+
+    /// The Mac version: the picture area in the window settled at a size. In a session, the Host is asked for a
+    /// screen of that size (once per size); before one, the size waits for the handshake.
+    func deskAreaSettled(_ area: CGSize, displayScale: CGFloat) {
+        guard MacDesk.on else { return }
+        MacDesk.pictureArea = area
+        MacDesk.displayScale = displayScale
+        matchDeskSize()
+    }
+
+    private func matchDeskSize() {
+        guard MacDesk.on, phase == .inSession, let controller, let area = MacDesk.pictureArea,
+              let size = GeometryGuard.deskSize(points: area, displayScale: MacDesk.displayScale),
+              size != deskAsked else { return }
+        deskAsked = size
+        note("screen size request: \(size.width)x\(size.height) @\(size.scale)x")
+        GeometryGuard.requestDesk(size, on: controller, live: true)
     }
 
     private func startPolling(_ fire: @escaping @MainActor () -> Void) {
@@ -552,6 +580,7 @@ final class SessionModel {
             // The session's first picture decides the layout's shape; a rejoin keeps what was decided.
             if let line = self.shapeDecision.firstPicture(width: grid.width, height: grid.height) { self.note(line) }
             self.phase = .inSession
+            self.matchDeskSize() // the Mac version: the window may have changed size while connecting
             self.goLive(controller: controller, grid: grid)
             self.note("presenting canvas \(grid.width)x\(grid.height)")
             UIApplication.shared.isIdleTimerDisabled = true

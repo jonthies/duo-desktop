@@ -18,11 +18,14 @@ struct RootView: View {
     @Environment(\.horizontalSizeClass) private var sizeClass
     @State private var coldTried = false
 
+    /// The Duo folded (its outer screen). Never on the Mac, where a narrow window is still the one layout.
+    private var compact: Bool { sizeClass == .compact && !MacDesk.on }
+
     var body: some View {
         Group {
             // A normal iPhone (not a Duo, by its model identifier: `PhoneKind`): its own layout, upright and sideways;
             // never the outer screen's views. The Duo goes on exactly as before, below.
-            if let computer = openComputer, !(sizeClass == .compact && !PhoneKind.current && !SimulatorSwitches.forceOpenLayout) {
+            if let computer = openComputer, !(compact && !PhoneKind.current && !SimulatorSwitches.forceOpenLayout) {
                 // A computer opened in Terminal or JetKVM from the list: its own screen, no Glass Act session, whether
                 // or not it also has Screen Sharing. Not on the Duo's outer screen, which is for a Mac's dialogs.
                 ownScreen(computer)
@@ -32,7 +35,7 @@ struct RootView: View {
                 } else {
                     MacListScreen(model: model, list: list, lock: lock)
                 }
-            } else if sizeClass == .compact && !SimulatorSwitches.forceOpenLayout {
+            } else if compact && !SimulatorSwitches.forceOpenLayout {
                 //  The session's Mac when there is one; otherwise the old one line.
                 if model.showsSession, let grid = model.shownGrid {
                     OuterSessionView(model: model, grid: grid, list: list)
@@ -83,7 +86,7 @@ struct RootView: View {
             // Review fixes: the Terminal and JetKVM links follow the same lock.
             lock.onAccessChange = { AppAccess.set($0) }
             AppAccess.set(lock.access)
-            model.note("window on the \(sizeClass == .compact ? "outer" : "open") screen, session \(ObjectIdentifier(model).hashValue)")
+            model.note("window on the \(compact ? "outer" : "open") screen, session \(ObjectIdentifier(model).hashValue)")
             // Asked only once the scene is active, so the window is on screen first (first-launch Face ID fix).
             if !SimulatorSwitches.lockNoPrompt { await lock.autoUnlockIfDue(sceneActive: scenePhase == .active) }
             connectColdOnOuterScreen()
@@ -112,6 +115,7 @@ struct RootView: View {
             }
         }
         .onAppear { applyLaunchArguments() }
+        .onAppear { MacDesk.prepareWindows() }
         .onChange(of: model.phase) { _, new in
             if new == .inSession, let demo = SimulatorSwitches.inputDemo { demo(model) }
             if new == .inSession, let tour = SimulatorSwitches.screenTour { tour(model) }
@@ -157,7 +161,7 @@ struct RootView: View {
     /// Opened cold on the outer screen with one Mac: connect to it (more than one: the list). Once per launch, after
     /// the lock. Needing a sign-in or approval leaves the outer screen's one line.
     private func connectColdOnOuterScreen() {
-        guard !coldTried, !PhoneKind.current, sizeClass == .compact, !SimulatorSwitches.forceOpenLayout, !lock.locked,
+        guard !coldTried, !PhoneKind.current, compact, !SimulatorSwitches.forceOpenLayout, !lock.locked,
               !CommandLine.arguments.contains("--connect"),
               let mac = LastMac.coldTarget(sessionMac: model.mac, idle: model.phase == .idle, macs: list.macs)
         else { return }

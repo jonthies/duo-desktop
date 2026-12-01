@@ -1,6 +1,7 @@
 # The Mac Host build: Glass Act at app/GLASSACT_COMMIT plus these patches, in this order.
 # The first nine are the same list as app/GLASSACT_PATCHES (the iPhone app builds against those).
-# The last one changes only the Mac Host app (a fix for its first-start window on macOS 15).
+# The last two change only the Mac Host app (a fix for its first-start window on macOS 15, and the
+# "Viewers Can Set Screen Size" option).
 testhost-input-log-and-release.patch
 testhost-picture-size.patch
 host-main-display-only.patch
@@ -11,3 +12,4 @@ glassact-overview-snapshots.patch
 glassact-auto-unlock.patch
 duo-terminal-key-install-on-main.patch
 host-macos15-setup-window.patch
+host-viewer-sized-screen.patch

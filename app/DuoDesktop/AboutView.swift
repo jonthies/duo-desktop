@@ -72,7 +72,7 @@ extension AboutView {
 struct AboutList: View {
 
     private let notices = AboutView.loadNotices()
-    @AppStorage(DuoPasteboard.autoSendKey) private var autoSend = false
+    @AppStorage(DuoPasteboard.autoSendKey) private var autoSend = DuoPasteboard.autoSendDefault
 
     var body: some View {
             List {
@@ -90,7 +90,8 @@ struct AboutList: View {
                         .accessibilityIdentifier("pictureRate")
                 }
                 Section {
-                    Toggle("Send iPhone Copies Automatically", isOn: $autoSend)
+                    Toggle(MacDesk.on ? "Send This Mac’s Copies Automatically" : "Send iPhone Copies Automatically",
+                           isOn: $autoSend)
                 } header: {
                     Text("Clipboard")
                 } footer: {

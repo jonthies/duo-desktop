@@ -203,6 +203,48 @@ final class DirectTouchEngine {
         holdAt = nil
         endDrag(at: nil)
         resetScroll()
+        for b in Array(mouseDown.keys) { mouseReleased(at: nil, button: b) }
+    }
+
+    // MARK: A Mac's own mouse and keyboard (the Mac version, `MacDesk`): what the hand does is what is sent. The
+    // button goes down where it is pressed and up where it is let go, so a drag is a drag; the wheel scrolls by
+    // the amount the Mac itself reports; keys are the physical keys.
+
+    /// Mouse buttons down now (button → the click count sent with its down).
+    private(set) var mouseDown: [Int: Int] = [:]
+
+    /// The mouse moved over the picture (button up or down).
+    func mouseMoved(to p: (Int, Int)) { send(InputKind.move, p) }
+
+    func mousePressed(at p: (Int, Int), button: Int, time: CFTimeInterval, slop: CGFloat) {
+        guard mouseDown[button] == nil else { return }
+        let count = clicks.press(at: CGPoint(x: p.0, y: p.1), button: button, time: time, slop: slop)
+        mouseDown[button] = count
+        send(InputKind.move, p)
+        send(InputKind.buttonDown, p, a: count, b: button)
+    }
+
+    func mouseReleased(at p: (Int, Int)?, button: Int) {
+        guard let count = mouseDown.removeValue(forKey: button) else { return }
+        send(InputKind.buttonUp, p ?? last ?? (0, 0), a: count, b: button)
+    }
+
+    /// The wheel (or two fingers on a Magic Mouse or trackpad) at `p`, in the points the Mac reports: the Host posts
+    /// them as they are.
+    func wheel(dx: CGFloat, dy: CGFloat, at p: (Int, Int)) {
+        scrollRemainder.x += dx
+        scrollRemainder.y += dy
+        let sx = scrollRemainder.x.rounded(.towardZero), sy = scrollRemainder.y.rounded(.towardZero)
+        scrollRemainder.x -= sx
+        scrollRemainder.y -= sy
+        guard sx != 0 || sy != 0 else { return }
+        sink.sendInput(kind: InputKind.scrollPoints, x: p.0, y: p.1, a: Int(sx), b: Int(sy))
+    }
+
+    /// One physical key, down or up, with the flags held at that moment.
+    func key(code: UInt16, flags: UInt32, down: Bool) {
+        sink.sendInput(kind: down ? InputKind.keyDown : InputKind.keyUp, x: Int(code), y: 0,
+                       a: Int(Int32(bitPattern: flags)), b: 0)
     }
 }
 
