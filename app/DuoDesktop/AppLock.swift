@@ -66,7 +66,9 @@ final class AppLock {
     func willEnterForeground(now: Date = Date()) {
         guard backgroundedAt != nil else { return }
         if !busy { UnlockMethod.Device.refresh() } // Settings may have changed while away
-        if Self.shouldLock(required: required, backgroundedAt: backgroundedAt, now: now) { lockNow() }
+        // The Mac version stays open once unlocked: the Mac's own login screen already guards it while the screen
+        // is locked, so it does not ask again on return. It still locks when it is opened.
+        if !MacDesk.on, Self.shouldLock(required: required, backgroundedAt: backgroundedAt, now: now) { lockNow() }
         if locked { autoAskDue = true }
         backgroundedAt = nil
         accessMayHaveChanged()
